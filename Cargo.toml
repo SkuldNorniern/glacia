@@ -20,13 +20,13 @@ toml = "0.9"
 winres = "0.1"
 
 
-# zengpu past 0.1.0, as aurea patches it. drop after its next release
+# zengpu 0.2.0 from git, as aurea patches it. drop once it is on crates.io
 [patch.crates-io]
-zengpu = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
-zengpu-hal = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
-zengpu-vulkan = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
-zengpu-metal = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
-zengpu-shader = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
-zengpu-zsl = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
-zengpu-zslc = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
-zengpu-spv = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "849dac707244639a065fa335072e340fe1b95737" }
+zengpu = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }
+zengpu-hal = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }
+zengpu-vulkan = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }
+zengpu-metal = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }
+zengpu-shader = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }
+zengpu-zsl = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }
+zengpu-zslc = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }
+zengpu-spv = { git = "https://github.com/SkuldNorniern/ZenGPU", rev = "d306a9cd3f4ee95e8c11564a60fd0efdfdaddf47" }

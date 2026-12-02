@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 
 use aurea::render::{Canvas, Color, DrawingContext, Paint, PaintStyle, Point, Rect};
 use aurea::{
-    AureaResult, Chord, CursorIcon, KeyCode, Keymap, Modifiers, MouseButton, WakeHandle, Window,
-    WindowEvent,
+    AureaResult, Chord, CursorIcon, KeyCode, Keymap, Modifiers, MouseButton, ScrollEvent,
+    ScrollPhase, WakeHandle, WheelScroll, Window, WindowEvent,
 };
-use aurea::{clipboard_text, open_url, reduced_motion, set_clipboard_text, trim_memory};
+use aurea::{
+    clipboard_text, open_url, reduced_motion, set_clipboard_text, trim_memory, wheel_scroll,
+};
 
 use vanta::{Cell, CursorStyle, Event, MouseTracking};
 
@@ -182,6 +184,8 @@ pub struct App {
     reported_cell: Option<(usize, usize)>,
     /// Where the pointer is, in window pixels, for wheel reports.
     pointer: (f64, f64),
+    /// Trackpad scroll short of a whole row, kept for the next event.
+    scroll_rest: f64,
     window_focused: bool,
     /// What the frame draws with, and the vanta palette version it is from.
     colors: Colors,
@@ -262,6 +266,7 @@ impl App {
             reported: 0,
             reported_cell: None,
             pointer: (0.0, 0.0),
+            scroll_rest: 0.0,
             window_focused: true,
             colors: Colors::theme(),
             palette_version: 0,
@@ -1029,7 +1034,7 @@ impl App {
     fn on_event(&mut self, event: &WindowEvent) -> bool {
         match event {
             WindowEvent::CloseRequested => return true,
-            WindowEvent::Resized { width, height } => {
+            WindowEvent::Resized { width, height, .. } => {
                 self.resize_grid(*width, *height);
                 self.scroll_offset = 0;
                 self.clear_selection();
@@ -1244,9 +1249,7 @@ impl App {
                 pressed: true,
                 modifiers,
             } => self.on_key(*key, *modifiers),
-            WindowEvent::MouseWheel {
-                delta_y, modifiers, ..
-            } => self.on_wheel(*delta_y, *modifiers),
+            WindowEvent::Scroll(scroll) => self.on_scroll(scroll),
             WindowEvent::TextInput { text } => {
                 self.preedit.clear();
                 self.on_text(text);
@@ -1425,7 +1428,7 @@ impl App {
             Action::Copy => self.copy_selection(),
             Action::Paste => match &mut self.search {
                 Some(search) => {
-                    if let Some(text) = clipboard_text() {
+                    if let Ok(Some(text)) = clipboard_text() {
                         let line = text.lines().next().unwrap_or_default().to_owned();
                         search.query.push_str(&line);
                         self.find();
@@ -1567,7 +1570,7 @@ impl App {
 
     /// Pastes the clipboard, bracketed when the app asked for it.
     fn paste(&mut self) {
-        let Some(text) = clipboard_text() else {
+        let Ok(Some(text)) = clipboard_text() else {
             return;
         };
         self.scroll_offset = 0;
@@ -1610,15 +1613,58 @@ impl App {
         self.send(&bytes);
     }
 
-    fn on_wheel(&mut self, delta_y: f64, mods: Modifiers) {
+    /// Whole rows a scroll moves, up positive: a wheel by its detents and
+    /// the system's lines a detent, a trackpad by pixels, a row at a time.
+    fn scroll_rows(&mut self, scroll: &ScrollEvent) -> i64 {
+        if scroll.phase == ScrollPhase::Began {
+            self.scroll_rest = 0.0;
+        }
+        let rows = match scroll.clicks {
+            Some((_, clicks)) => {
+                self.scroll_rest = 0.0;
+                let per_click = match wheel_scroll() {
+                    WheelScroll::Lines(lines) => f64::from(lines),
+                    WheelScroll::Page => self.term.rows().len().max(1) as f64,
+                };
+                let rows = clicks * per_click;
+                // a fine wheel's fraction still moves a row
+                if rows.abs() < 1.0 && rows != 0.0 {
+                    rows.signum()
+                } else {
+                    rows.trunc()
+                }
+            }
+            None => {
+                let row = f64::from(self.metrics.height.max(1.0));
+                self.scroll_rest += scroll.delta_y;
+                let rows = (self.scroll_rest / row).trunc();
+                self.scroll_rest -= rows * row;
+                rows
+            }
+        };
+        rows as i64
+    }
+
+    fn on_scroll(&mut self, scroll: &ScrollEvent) {
+        // the scroll knows where it is; the last motion may be from before a
+        // switch of tab or window
+        self.pointer = (scroll.x, scroll.y);
+        let rows = self.scroll_rows(scroll);
+        if rows == 0 {
+            return;
+        }
+        self.on_wheel(rows, scroll.modifiers);
+    }
+
+    fn on_wheel(&mut self, rows: i64, mods: Modifiers) {
         self.link_hover.clear();
         // over another pane: not this one's to scroll
         let (px, py) = self.pointer;
         if self.pane_at(px, py).is_some_and(|id| id != self.focused) {
             return;
         }
-        let up = delta_y > 0.0;
-        let lines = (delta_y.abs() * 3.0).ceil() as usize;
+        let up = rows > 0;
+        let lines = rows.unsigned_abs() as usize;
         if self.app_takes_mouse(mods) {
             // tmux, vim and the rest with mouse on scroll themselves
             let (_, protocol) = self.term.mouse();
