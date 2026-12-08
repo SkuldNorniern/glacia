@@ -64,6 +64,8 @@ pub struct SpawnOverrides<'a> {
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
     pub working_directory: &'a str,
+    /// ambiguous east asian chars two cells wide.
+    pub ambiguous_wide: bool,
 }
 
 impl TerminalSession {
@@ -84,6 +86,7 @@ impl TerminalSession {
             ..SpawnConfig::default()
         };
         let term = Terminal::spawn_notify(&config, wake)?;
+        term.set_ambiguous_wide(overrides.ambiguous_wide);
         let view = term.view(0, overrides.rows as usize);
         Ok(Self {
             term,

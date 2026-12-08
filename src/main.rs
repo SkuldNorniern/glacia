@@ -153,6 +153,7 @@ fn main() -> AureaResult<()> {
     // every tab's shell starts here: the first now, more from the app
     let spawn: tabs::Spawner = {
         let start_dir = config.terminal.working_directory.clone();
+        let ambiguous_wide = config.terminal.ambiguous_wide;
         Box::new(move |cols, rows, dir: Option<&str>| {
             TerminalSession::spawn(
                 SpawnOverrides {
@@ -162,6 +163,7 @@ fn main() -> AureaResult<()> {
                     args: platform::shell_args(&shell),
                     env: platform::terminal_env(),
                     working_directory: dir.unwrap_or(&start_dir),
+                    ambiguous_wide,
                 },
                 move || wake.wake(),
             )

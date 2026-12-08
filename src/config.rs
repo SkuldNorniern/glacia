@@ -73,6 +73,9 @@ pub struct TerminalConfig {
     /// Whether apps may set the clipboard (OSC 52), as a remote vim or
     /// tmux does on yank. They can never read it.
     pub clipboard_write: bool,
+    /// east asian ambiguous chars (`※ ① ○ ■`) two cells wide, as cjk
+    /// fonts draw them. box drawing stays one wide.
+    pub ambiguous_wide: bool,
 }
 
 impl Default for TerminalConfig {
@@ -81,6 +84,7 @@ impl Default for TerminalConfig {
             shell: String::new(),
             working_directory: String::new(),
             clipboard_write: true,
+            ambiguous_wide: false,
         }
     }
 }
@@ -278,6 +282,9 @@ impl Config {
             if let Some(v) = terminal.get("clipboard_write").and_then(Value::as_bool) {
                 config.terminal.clipboard_write = v;
             }
+            if let Some(v) = terminal.get("ambiguous_wide").and_then(Value::as_bool) {
+                config.terminal.ambiguous_wide = v;
+            }
         }
 
         if let Some(v) = table
@@ -373,6 +380,7 @@ fn write_default_template(path: &Path) -> Option<String> {
 # shell             = \"\"  # empty = OS default (cmd.exe on Windows, $SHELL on Unix)
 # working_directory = \"\"  # empty = inherit current directory
 # clipboard_write   = true  # apps may set the clipboard (osc 52), never read it
+# ambiguous_wide    = false # ※ ① ○ two cells wide, for cjk fonts
 
 [bell]
 # visual = true  # a short flash when an app rings
@@ -393,6 +401,22 @@ fn write_default_template(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_wide_is_off_unless_asked_for() {
+        assert!(!Config::parse_str("").0.terminal.ambiguous_wide);
+        let (config, _) = Config::parse_str(
+            "[terminal]
+ambiguous_wide = true",
+        );
+        assert!(config.terminal.ambiguous_wide);
+        // a wrong type keeps the default
+        let (config, _) = Config::parse_str(
+            "[terminal]
+ambiguous_wide = \"yes\"",
+        );
+        assert!(!config.terminal.ambiguous_wide);
+    }
 
     #[test]
     fn the_gpu_is_off_unless_asked_for() {
