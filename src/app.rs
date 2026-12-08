@@ -1249,6 +1249,16 @@ impl App {
                 pressed: true,
                 modifiers,
             } => self.on_key(*key, *modifiers),
+            // only apps that asked for key releases (kitty) hear these
+            WindowEvent::KeyInput {
+                key,
+                pressed: false,
+                modifiers,
+            } => {
+                if let Some(event) = input::key_event(*key, *modifiers, false) {
+                    self.term.send_key(&event);
+                }
+            }
             WindowEvent::Scroll(scroll) => self.on_scroll(scroll),
             WindowEvent::TextInput { text } => {
                 self.preedit.clear();
@@ -1617,15 +1627,16 @@ impl App {
     }
 
     fn send_key(&mut self, key: KeyCode, modifiers: Modifiers) {
-        let app_cursor = self.term.application_cursor_keys();
-        let Some(bytes) = input::terminal_key_bytes(key, modifiers, app_cursor) else {
+        let Some(event) = input::key_event(key, modifiers, true) else {
             return;
         };
+        if !self.term.send_key(&event) {
+            return;
+        }
         if !self.term.is_alt_screen() {
             self.scroll_offset = 0;
         }
         self.clear_selection();
-        self.send(&bytes);
     }
 
     /// Whole rows a scroll moves, up positive: a wheel by its detents and

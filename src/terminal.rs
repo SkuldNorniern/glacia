@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::io;
 use std::time::Instant;
 
+use vanta::keys::KeyEvent;
 use vanta::pty::SpawnConfig;
 use vanta::{
     Cell, CellKind, CursorStyle, Event, Found, MouseProtocol, MouseTracking, Palette, PromptMark,
@@ -276,6 +277,12 @@ impl TerminalSession {
 
     pub fn write_str(&self, s: &str) -> io::Result<()> {
         self.term.write_str(s)
+    }
+
+    /// sends a key the way the app asked for keys. false when it sends
+    /// nothing (a release the app didn't ask for).
+    pub fn send_key(&self, event: &KeyEvent) -> bool {
+        self.term.send_key(event).unwrap_or(false)
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) -> io::Result<()> {

@@ -1,169 +1,122 @@
-//! Maps Aurea key events to PTY-bound byte sequences.
-//!
-//! Returns `Option<String>` so callers can forward the bytes unchanged with a
-//! single `write_str` call.
+//! aurea keys into vanta's key events. vanta picks the bytes: legacy
+//! xterm, modifyOtherKeys or the kitty protocol, whatever the app asked for.
+//! typed text comes through `TextInput` instead, so ime text (korean) is
+//! never a key.
 
 use aurea::{KeyCode, Modifiers};
+use vanta::keys::{Action, Key, KeyEvent, ModifierKey, Mods};
 
 use crate::unicode::{compose_hangul_jamo, is_hangul_jamo};
 
-/// Return the bytes to write to the PTY for a key press, or `None` if the key
-/// should be handled elsewhere (e.g. printable text via `TextInput`).
-///
-/// Follows xterm: modified keys carry a modifier code (`1 + shift + 2·alt +
-/// 4·ctrl`), and plain arrows, Home and End use SS3 (`ESC O x`) while the
-/// app has asked for application cursor keys (DECCKM: vim, less, htop).
-pub fn terminal_key_bytes(key: KeyCode, mods: Modifiers, app_cursor: bool) -> Option<String> {
-    let code = 1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.ctrl);
-    if let Some(letter) = cursor_letter(key) {
-        return Some(if code > 1 {
-            format!("\x1b[1;{code}{letter}")
-        } else if app_cursor {
-            format!("\x1bO{letter}")
-        } else {
-            format!("\x1b[{letter}")
-        });
-    }
-    if let Some(n) = tilde_number(key) {
-        return Some(if code > 1 {
-            format!("\x1b[{n};{code}~")
-        } else {
-            format!("\x1b[{n}~")
-        });
-    }
-    if let Some(letter) = f1_to_f4(key) {
-        return Some(if code > 1 {
-            format!("\x1b[1;{code}{letter}")
-        } else {
-            format!("\x1bO{letter}")
-        });
-    }
-    let base = match key {
-        KeyCode::Enter => "\r".to_owned(),
-        // Ctrl+Backspace is ^H, the word rub-out PowerShell and some shells use
-        KeyCode::Backspace if mods.ctrl => "\x08".to_owned(),
-        KeyCode::Backspace => "\x7f".to_owned(),
-        // back-tab; with ctrl it carries the modifier code like the others
-        KeyCode::Tab if mods.shift && mods.ctrl => return Some(format!("\x1b[1;{code}Z")),
-        KeyCode::Tab if mods.shift => "\x1b[Z".to_owned(),
-        KeyCode::Tab => "\t".to_owned(),
-        KeyCode::Escape => "\x1b".to_owned(),
-        KeyCode::Space if mods.ctrl => "\0".to_owned(),
-        _ if mods.ctrl && control_punct(key, mods.shift).is_some() => {
-            control_punct(key, mods.shift)?.to_string()
-        }
-        _ => {
-            let c = letter(key)?;
-            if mods.ctrl {
-                // Ctrl+[A-Z] = codepoint - 64
-                char::from(c.to_ascii_uppercase() as u8 - b'@').to_string()
-            } else if mods.alt {
-                // Alt+letter is ESC + the letter as typed: shift makes it
-                // upper case, like xterm's meta-sends-escape
-                if mods.shift {
-                    c.to_ascii_uppercase().to_string()
-                } else {
-                    c.to_string()
-                }
-            } else {
-                return None;
-            }
-        }
+/// the event for `key`, or none when the key only types text (that comes
+/// as `TextInput`) or is not a key a terminal sends.
+pub fn key_event(key: KeyCode, mods: Modifiers, pressed: bool) -> Option<KeyEvent<'static>> {
+    let key = vanta_key(key)?;
+    let held = Mods {
+        shift: mods.shift,
+        alt: mods.alt,
+        ctrl: mods.ctrl,
+        logo: mods.meta,
+        ..Mods::default()
     };
-    // Alt is ESC in front (meta-sends-escape): Alt+Backspace rubs out a word
-    if mods.alt {
-        Some(format!("\x1b{base}"))
-    } else {
-        Some(base)
+    let types = matches!(key, Key::Char(_) | Key::Space);
+    if types && !held.alt && !held.ctrl && !held.logo {
+        return None;
     }
-}
-
-fn cursor_letter(key: KeyCode) -> Option<char> {
-    Some(match key {
-        KeyCode::Up => 'A',
-        KeyCode::Down => 'B',
-        KeyCode::Right => 'C',
-        KeyCode::Left => 'D',
-        KeyCode::Home => 'H',
-        KeyCode::End => 'F',
-        _ => return None,
+    Some(KeyEvent {
+        action: if pressed {
+            Action::Press
+        } else {
+            Action::Release
+        },
+        ..KeyEvent::press(key, held)
     })
 }
 
-fn tilde_number(key: KeyCode) -> Option<u8> {
-    Some(match key {
-        KeyCode::Insert => 2,
-        KeyCode::Delete => 3,
-        KeyCode::PageUp => 5,
-        KeyCode::PageDown => 6,
-        KeyCode::F5 => 15,
-        KeyCode::F6 => 17,
-        KeyCode::F7 => 18,
-        KeyCode::F8 => 19,
-        KeyCode::F9 => 20,
-        KeyCode::F10 => 21,
-        KeyCode::F11 => 23,
-        KeyCode::F12 => 24,
-        _ => return None,
-    })
-}
-
-fn f1_to_f4(key: KeyCode) -> Option<char> {
-    Some(match key {
-        KeyCode::F1 => 'P',
-        KeyCode::F2 => 'Q',
-        KeyCode::F3 => 'R',
-        KeyCode::F4 => 'S',
-        _ => return None,
-    })
-}
-
-/// Ctrl with a punctuation key: `^[` `^\` `^]` `^^` `^_` and `^@`, the way
-/// xterm sends them on a US layout.
-fn control_punct(key: KeyCode, shift: bool) -> Option<char> {
-    Some(match key {
-        KeyCode::LeftBracket => '\x1b',
-        KeyCode::Backslash => '\x1c',
-        KeyCode::RightBracket => '\x1d',
-        KeyCode::Key6 => '\x1e',
-        KeyCode::Slash => '\x1f',
-        // ctrl+minus alone is zoom; with shift it is `^_`, emacs's undo
-        KeyCode::Minus if shift => '\x1f',
-        KeyCode::Key2 => '\0',
-        _ => return None,
-    })
-}
-
-fn letter(key: KeyCode) -> Option<char> {
-    Some(match key {
-        KeyCode::A => 'a',
-        KeyCode::B => 'b',
-        KeyCode::C => 'c',
-        KeyCode::D => 'd',
-        KeyCode::E => 'e',
-        KeyCode::F => 'f',
-        KeyCode::G => 'g',
-        KeyCode::H => 'h',
-        KeyCode::I => 'i',
-        KeyCode::J => 'j',
-        KeyCode::K => 'k',
-        KeyCode::L => 'l',
-        KeyCode::M => 'm',
-        KeyCode::N => 'n',
-        KeyCode::O => 'o',
-        KeyCode::P => 'p',
-        KeyCode::Q => 'q',
-        KeyCode::R => 'r',
-        KeyCode::S => 's',
-        KeyCode::T => 't',
-        KeyCode::U => 'u',
-        KeyCode::V => 'v',
-        KeyCode::W => 'w',
-        KeyCode::X => 'x',
-        KeyCode::Y => 'y',
-        KeyCode::Z => 'z',
-        _ => return None,
-    })
+fn vanta_key(key: KeyCode) -> Option<Key> {
+    let letter = |c: char| Some(Key::Char(c));
+    match key {
+        KeyCode::A => letter('a'),
+        KeyCode::B => letter('b'),
+        KeyCode::C => letter('c'),
+        KeyCode::D => letter('d'),
+        KeyCode::E => letter('e'),
+        KeyCode::F => letter('f'),
+        KeyCode::G => letter('g'),
+        KeyCode::H => letter('h'),
+        KeyCode::I => letter('i'),
+        KeyCode::J => letter('j'),
+        KeyCode::K => letter('k'),
+        KeyCode::L => letter('l'),
+        KeyCode::M => letter('m'),
+        KeyCode::N => letter('n'),
+        KeyCode::O => letter('o'),
+        KeyCode::P => letter('p'),
+        KeyCode::Q => letter('q'),
+        KeyCode::R => letter('r'),
+        KeyCode::S => letter('s'),
+        KeyCode::T => letter('t'),
+        KeyCode::U => letter('u'),
+        KeyCode::V => letter('v'),
+        KeyCode::W => letter('w'),
+        KeyCode::X => letter('x'),
+        KeyCode::Y => letter('y'),
+        KeyCode::Z => letter('z'),
+        KeyCode::Key0 => letter('0'),
+        KeyCode::Key1 => letter('1'),
+        KeyCode::Key2 => letter('2'),
+        KeyCode::Key3 => letter('3'),
+        KeyCode::Key4 => letter('4'),
+        KeyCode::Key5 => letter('5'),
+        KeyCode::Key6 => letter('6'),
+        KeyCode::Key7 => letter('7'),
+        KeyCode::Key8 => letter('8'),
+        KeyCode::Key9 => letter('9'),
+        KeyCode::Minus => letter('-'),
+        KeyCode::Equals => letter('='),
+        KeyCode::LeftBracket => letter('['),
+        KeyCode::RightBracket => letter(']'),
+        KeyCode::Backslash => letter('\\'),
+        KeyCode::Semicolon => letter(';'),
+        KeyCode::Apostrophe => letter('\''),
+        KeyCode::Grave => letter('`'),
+        KeyCode::Comma => letter(','),
+        KeyCode::Period => letter('.'),
+        KeyCode::Slash => letter('/'),
+        KeyCode::Space => Some(Key::Space),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Escape => Some(Key::Escape),
+        KeyCode::Tab => Some(Key::Tab),
+        KeyCode::Backspace => Some(Key::Backspace),
+        KeyCode::Delete => Some(Key::Delete),
+        KeyCode::Insert => Some(Key::Insert),
+        KeyCode::Home => Some(Key::Home),
+        KeyCode::End => Some(Key::End),
+        KeyCode::PageUp => Some(Key::PageUp),
+        KeyCode::PageDown => Some(Key::PageDown),
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
+        KeyCode::Left => Some(Key::Left),
+        KeyCode::Right => Some(Key::Right),
+        KeyCode::F1 => Some(Key::F(1)),
+        KeyCode::F2 => Some(Key::F(2)),
+        KeyCode::F3 => Some(Key::F(3)),
+        KeyCode::F4 => Some(Key::F(4)),
+        KeyCode::F5 => Some(Key::F(5)),
+        KeyCode::F6 => Some(Key::F(6)),
+        KeyCode::F7 => Some(Key::F(7)),
+        KeyCode::F8 => Some(Key::F(8)),
+        KeyCode::F9 => Some(Key::F(9)),
+        KeyCode::F10 => Some(Key::F(10)),
+        KeyCode::F11 => Some(Key::F(11)),
+        KeyCode::F12 => Some(Key::F(12)),
+        // aurea doesn't say which side; kitty reports left
+        KeyCode::Shift => Some(Key::Modifier(ModifierKey::LeftShift)),
+        KeyCode::Control => Some(Key::Modifier(ModifierKey::LeftCtrl)),
+        KeyCode::Alt => Some(Key::Modifier(ModifierKey::LeftAlt)),
+        KeyCode::Meta => Some(Key::Modifier(ModifierKey::LeftSuper)),
+        _ => None,
+    }
 }
 
 /// Composes conjoining hangul jamo that an input method hands over one at
@@ -212,8 +165,14 @@ impl TextInputNormalizer {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextInputNormalizer, terminal_key_bytes};
+    use super::{TextInputNormalizer, key_event};
     use aurea::{KeyCode, Modifiers};
+    use vanta::keys::{DISAMBIGUATE, EVENT_TYPES, KeyModes, encode};
+
+    fn bytes(key: KeyCode, mods: Modifiers, modes: KeyModes) -> Option<String> {
+        let event = key_event(key, mods, true)?;
+        Some(String::from_utf8(encode(&event, modes)).expect("ascii"))
+    }
 
     fn key(key: KeyCode, shift: bool, ctrl: bool, alt: bool, app: bool) -> String {
         let mods = Modifiers {
@@ -222,7 +181,53 @@ mod tests {
             alt,
             ..Modifiers::default()
         };
-        terminal_key_bytes(key, mods, app).unwrap_or_default()
+        let modes = KeyModes {
+            app_cursor: app,
+            ..KeyModes::default()
+        };
+        bytes(key, mods, modes).unwrap_or_default()
+    }
+
+    fn terminal_key_bytes(key: KeyCode, mods: Modifiers, app: bool) -> Option<String> {
+        let modes = KeyModes {
+            app_cursor: app,
+            ..KeyModes::default()
+        };
+        bytes(key, mods, modes).filter(|b| !b.is_empty())
+    }
+
+    #[test]
+    fn kitty_apps_get_escape_and_ctrl_keys_apart() {
+        let kitty = KeyModes {
+            kitty: DISAMBIGUATE,
+            ..KeyModes::default()
+        };
+        let none = Modifiers::default();
+        let ctrl = Modifiers { ctrl: true, ..none };
+        assert_eq!(
+            bytes(KeyCode::Escape, none, kitty).as_deref(),
+            Some("\x1b[27u")
+        );
+        assert_eq!(
+            bytes(KeyCode::I, ctrl, kitty).as_deref(),
+            Some("\x1b[105;5u")
+        );
+        // a plain enter still types `reset` after an app died mid mode
+        assert_eq!(bytes(KeyCode::Enter, none, kitty).as_deref(), Some("\r"));
+        // letters stay text, the ime's included
+        assert!(key_event(KeyCode::A, none, true).is_none());
+    }
+
+    #[test]
+    fn releases_go_only_to_apps_that_asked() {
+        let none = Modifiers::default();
+        let up = key_event(KeyCode::Escape, none, false).expect("event");
+        assert!(encode(&up, KeyModes::default()).is_empty());
+        let types = KeyModes {
+            kitty: DISAMBIGUATE | EVENT_TYPES,
+            ..KeyModes::default()
+        };
+        assert_eq!(encode(&up, types), b"\x1b[27;1:3u");
     }
 
     #[test]
@@ -254,7 +259,7 @@ mod tests {
         assert_eq!(key(KeyCode::C, false, true, false, false), "\x03");
         assert_eq!(key(KeyCode::B, false, false, true, false), "\x1bb");
         assert_eq!(key(KeyCode::B, true, false, true, false), "\x1bB");
-        assert_eq!(key(KeyCode::Tab, true, false, true, false), "\x1b\x1b[Z");
+        assert_eq!(key(KeyCode::Tab, true, false, true, false), "\x1b[1;4Z");
         assert_eq!(key(KeyCode::Tab, true, true, false, false), "\x1b[1;6Z");
         assert_eq!(key(KeyCode::X, false, true, true, false), "\x1b\x18");
         assert_eq!(key(KeyCode::Space, false, true, false, false), "\0");
