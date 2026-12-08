@@ -27,6 +27,9 @@ pub enum Action {
     MoveTab(bool),
     /// Picks a tab by index; the last digit means the last tab.
     PickTab(usize),
+    /// scrolls to the prompt before, `true`, or after; needs a shell that
+    /// marks its prompt (osc 133).
+    Prompt(bool),
     Find,
     Copy,
     Paste,
@@ -63,6 +66,8 @@ pub fn keymap() -> Keymap<Action> {
         .bind(app(KeyCode::T), Action::NewTab)
         .bind(app(KeyCode::W), Action::ClosePane)
         .bind(app(KeyCode::F), Action::Find)
+        .bind(app(KeyCode::Up), Action::Prompt(true))
+        .bind(app(KeyCode::Down), Action::Prompt(false))
         .bind(app(KeyCode::C), Action::Copy)
         .bind(app(KeyCode::V), Action::Paste)
         .bind(Chord::command(KeyCode::Z).shift(), Action::ZoomPane)

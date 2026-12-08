@@ -3,14 +3,15 @@
 //! Glacia's calls into Vanta funnel through here, so a Vanta API change
 //! only touches this one file.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
 use std::time::Instant;
 
 use vanta::pty::SpawnConfig;
 use vanta::{
-    Cell, CellKind, CursorStyle, Event, Found, MouseProtocol, MouseTracking, Palette, Terminal,
-    Window,
+    Cell, CellKind, CursorStyle, Event, Found, MouseProtocol, MouseTracking, Palette, PromptMark,
+    Terminal, Window,
 };
 
 pub struct TerminalSession {
@@ -23,6 +24,34 @@ pub struct TerminalSession {
     back: usize,
     screen_cols: usize,
     screen_rows: usize,
+    /// where prompts started (osc 133 `A`), as `dropped + line`, oldest
+    /// first.
+    prompts: VecDeque<u64>,
+}
+
+/// most prompt marks kept per pane.
+const MAX_PROMPTS: usize = 1000;
+
+/// keeps prompt starts in order: a prompt drawn again on its own line, or
+/// below a clear that went back up, replaces the ones at or past it.
+fn push_prompt(prompts: &mut VecDeque<u64>, line: u64) {
+    while prompts.back().is_some_and(|&last| last >= line) {
+        prompts.pop_back();
+    }
+    if prompts.len() == MAX_PROMPTS {
+        prompts.pop_front();
+    }
+    prompts.push_back(line);
+}
+
+/// the prompt before or after `line`, skipping ones that dropped off.
+fn nearest_prompt(prompts: &VecDeque<u64>, dropped: u64, line: u64, up: bool) -> Option<u64> {
+    let mut kept = prompts.iter().copied().filter(|&p| p >= dropped);
+    if up {
+        kept.rfind(|&p| p < line)
+    } else {
+        kept.find(|&p| p > line)
+    }
 }
 
 /// Overrides for the spawned shell. Empty `shell`/`working_directory` mean
@@ -62,6 +91,7 @@ impl TerminalSession {
             back: 0,
             screen_cols: overrides.cols as usize,
             screen_rows: overrides.rows as usize,
+            prompts: VecDeque::new(),
         })
     }
 
@@ -217,9 +247,25 @@ impl TerminalSession {
         self.term.find_all_in_background(needle, done);
     }
 
-    /// Bells and clipboard writes from the app.
-    pub fn take_events(&self) -> Vec<Event> {
-        self.term.take_events()
+    /// bells and clipboard writes from the app. prompt marks are kept here
+    /// for [`Self::prompt_from`] and not handed on.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        let mut events = self.term.take_events();
+        events.retain(|event| match *event {
+            Event::Prompt { mark, line } => {
+                if mark == PromptMark::Prompt {
+                    push_prompt(&mut self.prompts, line);
+                }
+                false
+            }
+            _ => true,
+        });
+        events
+    }
+
+    /// the prompt before `line` (`up`) or after it, still in scrollback.
+    pub fn prompt_from(&self, line: u64, up: bool) -> Option<u64> {
+        nearest_prompt(&self.prompts, self.dropped(), line, up)
     }
 
     /// When a synchronized update stops holding the screen back; the loop
@@ -266,5 +312,42 @@ impl TerminalSession {
     /// The shell/app's OSC 0/2 title, if it has set one.
     pub fn title(&self) -> Option<String> {
         self.term.title()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_redrawn_or_cleared_prompt_replaces_the_later_marks() {
+        let mut prompts = VecDeque::new();
+        for line in [3, 9, 9, 15] {
+            push_prompt(&mut prompts, line);
+        }
+        assert_eq!(prompts, [3, 9, 15]);
+        // `clear` and a new prompt back at the top of the screen
+        push_prompt(&mut prompts, 10);
+        assert_eq!(prompts, [3, 9, 10]);
+    }
+
+    #[test]
+    fn marks_stay_bounded() {
+        let mut prompts = VecDeque::new();
+        for line in 0..(MAX_PROMPTS as u64 + 50) {
+            push_prompt(&mut prompts, line);
+        }
+        assert_eq!(prompts.len(), MAX_PROMPTS);
+        assert_eq!(prompts.front(), Some(&50));
+    }
+
+    #[test]
+    fn nearest_skips_the_line_itself_and_dropped_history() {
+        let prompts = VecDeque::from([2, 10, 20, 30]);
+        assert_eq!(nearest_prompt(&prompts, 0, 20, true), Some(10));
+        assert_eq!(nearest_prompt(&prompts, 0, 20, false), Some(30));
+        assert_eq!(nearest_prompt(&prompts, 0, 30, false), None);
+        // line 2 scrolled out of scrollback for good
+        assert_eq!(nearest_prompt(&prompts, 5, 10, true), None);
     }
 }

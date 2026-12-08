@@ -1419,6 +1419,7 @@ impl App {
                 let i = if i == 8 { self.tabs.len() - 1 } else { i };
                 self.switch_tab(i);
             }
+            Action::Prompt(up) => self.jump_to_prompt(up),
             Action::Find => {
                 if self.search.take().is_none() {
                     self.search = Some(Search::default());
@@ -1544,6 +1545,20 @@ impl App {
             let top = index.saturating_sub(rows / 2);
             self.scroll_offset = self.term.scrollback_len().saturating_sub(top);
         }
+        self.needs_redraw = true;
+    }
+
+    /// scrolls the prompt before (`up`) or after the top line to the top.
+    /// down past the last prompt goes back to the bottom.
+    fn jump_to_prompt(&mut self, up: bool) {
+        let dropped = self.term.dropped();
+        let top = dropped + self.term.first() as u64;
+        let index = match self.term.prompt_from(top, up) {
+            Some(line) => usize::try_from(line - dropped).unwrap_or(usize::MAX),
+            None if up => return,
+            None => usize::MAX,
+        };
+        self.scroll_offset = self.term.scrollback_len().saturating_sub(index);
         self.needs_redraw = true;
     }
 
