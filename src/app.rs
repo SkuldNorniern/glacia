@@ -667,7 +667,7 @@ impl App {
                     Event::Clipboard(text) if self.config.terminal.clipboard_write => {
                         let _ = set_clipboard_text(&text);
                     }
-                    Event::Clipboard(_) => {}
+                    Event::Clipboard(_) | Event::Prompt { .. } => {}
                 }
             }
         }
